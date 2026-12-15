@@ -29,6 +29,13 @@
     border-radius: 50%; cursor: pointer; flex: none;
   }
   #swap:hover { background: #bae6fd; }
+  .date-row { display: flex; gap: 10px; margin-bottom: 16px; }
+  .date-row input { flex: 1; }
+  #today {
+    border: none; background: #e0f2fe; color: #0369a1; font-size: .95rem; padding: 0 16px;
+    border-radius: 10px; cursor: pointer; font-family: inherit;
+  }
+  #today:hover { background: #bae6fd; }
   .result {
     margin-top: 8px; padding: 18px; border-radius: 12px; background: #f0f9ff; text-align: center;
   }
@@ -55,6 +62,12 @@
       <label for="to">למטבע</label>
       <select id="to"></select>
     </div>
+  </div>
+
+  <label for="date">תאריך השער</label>
+  <div class="date-row">
+    <input id="date" type="date" min="1999-01-04">
+    <button id="today" type="button">היום</button>
   </div>
 
   <div class="result">
@@ -110,24 +123,109 @@
     $("rateLine").textContent = `1 ${from} = ${rate.toFixed(4)} ${to}`;
   }
 
-  async function loadRates() {
+  // תאריך מקומי בפורמט YYYY-MM-DD
+  function todayStr() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  function setStatus(text, warn) {
+    $("status").textContent = text;
+    $("status").className = warn ? "status warn" : "status";
+  }
+
+  let requestId = 0;
+
+  // fetch עם הגבלת זמן, כדי שמקור תקוע לא יעכב את המעבר למקור הבא
+  async function getJSON(url, ms = 8000) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), ms);
     try {
-      const res = await fetch("https://open.er-api.com/v6/latest/USD");
-      const data = await res.json();
+      const res = await fetch(url, { signal: ctrl.signal, cache: "no-store" });
+      if (!res.ok) throw new Error(res.status);
+      return await res.json();
+    } finally { clearTimeout(t); }
+  }
+
+  // כל מקור מחזיר { rates: {CODE: rate ביחס לדולר}, date: "YYYY-MM-DD" }
+  const SOURCES = [
+    // מקור ראשי: Frankfurter v2 – כל המטבעות, כל תאריך מ-1999, כולל סופי שבוע
+    async (date, isToday) => {
+      const url = "https://api.frankfurter.dev/v2/rates?base=USD" + (isToday ? "" : "&date=" + date);
+      const list = await getJSON(url);
+      const rates = { USD: 1 };
+      let latest = "";
+      for (const r of list) {
+        rates[r.quote] = r.rate;
+        if (NAMES[r.quote] && r.date > latest) latest = r.date;
+      }
+      return { rates, date: latest };
+    },
+    // גיבוי 1: currency-api (jsDelivr) – זמין מ-2024-03 ואילך
+    async (date, isToday) => fromCurrencyApi(
+      `https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@${isToday ? "latest" : date}/v1/currencies/usd.min.json`),
+    // גיבוי 2: אותו מאגר בשרת חלופי
+    async (date, isToday) => fromCurrencyApi(
+      `https://${isToday ? "latest" : date}.currency-api.pages.dev/v1/currencies/usd.min.json`),
+    // גיבוי 3 (רק להיום): open.er-api
+    async (date, isToday) => {
+      if (!isToday) throw new Error("today only");
+      const data = await getJSON("https://open.er-api.com/v6/latest/USD");
       if (data.result !== "success") throw new Error();
-      rates = data.rates;
       const d = new Date(data.time_last_update_unix * 1000);
-      $("status").textContent = "שערים עדכניים נכון ל-" + d.toLocaleString("he-IL");
-      $("status").className = "status";
-    } catch {
-      rates = FALLBACK;
-      $("status").textContent = "⚠ אין חיבור לשרת השערים – מוצגים שערי גיבוי משוערים";
-      $("status").className = "status warn";
+      return { rates: data.rates, date: d.toISOString().slice(0, 10) };
+    },
+  ];
+
+  async function fromCurrencyApi(url) {
+    const data = await getJSON(url);
+    const rates = {};
+    for (const [k, v] of Object.entries(data.usd)) rates[k.toUpperCase()] = v;
+    return { rates, date: data.date };
+  }
+
+  async function loadRates() {
+    const myId = ++requestId;
+    const date = $("date").value || todayStr();
+    const isToday = date >= todayStr();
+    const before = [$("from").value, $("to").value];
+    setStatus("טוען שערים...");
+
+    let result = null;
+    for (const source of SOURCES) {
+      try {
+        const r = await source(date, isToday);
+        if (r && r.rates && r.rates.ILS) { result = r; break; }
+      } catch { /* ממשיכים למקור הבא */ }
+      if (myId !== requestId) return;
     }
-    fillSelects();
+    if (myId !== requestId) return; // הגיעה בינתיים בקשה חדשה יותר
+
+    if (result) {
+      rates = result.rates;
+      fillSelects();
+      const shown = new Date(result.date + "T12:00:00").toLocaleDateString("he-IL");
+      let text = isToday
+        ? `שערים עדכניים ליום ${shown}`
+        : result.date === date
+          ? `שערים ליום ${shown}`
+          : `לא פורסם שער בתאריך שנבחר – מוצג השער האחרון שפורסם לפניו (${shown})`;
+      const missing = before.filter(c => !rates[c]);
+      if (missing.length) text += ` · אין שער עבור ${missing.join(", ")} בתאריך זה`;
+      setStatus(text, missing.length > 0);
+    } else {
+      // כל המקורות נכשלו – כנראה אין חיבור לאינטרנט
+      rates = FALLBACK;
+      fillSelects();
+      setStatus("⚠ אין חיבור לאינטרנט – מוצגים שערים משוערים. בדוק את החיבור ולחץ שוב על התאריך.", true);
+    }
     convert();
   }
 
+  $("date").max = todayStr();
+  $("date").value = todayStr();
+  $("date").addEventListener("change", loadRates);
+  $("today").addEventListener("click", () => { $("date").value = todayStr(); loadRates(); });
   $("amount").addEventListener("input", convert);
   $("from").addEventListener("change", convert);
   $("to").addEventListener("change", convert);
