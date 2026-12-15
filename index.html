@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ממיר מטבעות</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    font-family: "Segoe UI", Arial, sans-serif; background: linear-gradient(135deg, #1e3a8a, #0ea5e9);
+    color: #0f172a; padding: 16px;
+  }
+  .card {
+    background: #fff; border-radius: 16px; padding: 28px; width: 100%; max-width: 440px;
+    box-shadow: 0 20px 50px rgba(0,0,0,.25);
+  }
+  h1 { margin: 0 0 20px; font-size: 1.6rem; text-align: center; }
+  label { display: block; font-size: .9rem; color: #475569; margin-bottom: 6px; }
+  input, select {
+    width: 100%; padding: 12px; font-size: 1.05rem; border: 1px solid #cbd5e1; border-radius: 10px;
+    background: #f8fafc; font-family: inherit;
+  }
+  input:focus, select:focus { outline: 2px solid #0ea5e9; border-color: transparent; }
+  .row { display: flex; gap: 10px; align-items: end; margin: 16px 0; }
+  .row > div { flex: 1; }
+  #swap {
+    border: none; background: #e0f2fe; color: #0369a1; font-size: 1.3rem; width: 46px; height: 46px;
+    border-radius: 50%; cursor: pointer; flex: none;
+  }
+  #swap:hover { background: #bae6fd; }
+  .result {
+    margin-top: 8px; padding: 18px; border-radius: 12px; background: #f0f9ff; text-align: center;
+  }
+  .result .big { font-size: 1.9rem; font-weight: 700; color: #0c4a6e; direction: ltr; }
+  .result .rate { font-size: .9rem; color: #475569; margin-top: 6px; direction: ltr; }
+  .status { font-size: .8rem; color: #64748b; text-align: center; margin-top: 14px; }
+  .status.warn { color: #b45309; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>💱 ממיר מטבעות</h1>
+
+  <label for="amount">סכום</label>
+  <input id="amount" type="number" min="0" step="any" value="100">
+
+  <div class="row">
+    <div>
+      <label for="from">ממטבע</label>
+      <select id="from"></select>
+    </div>
+    <button id="swap" title="החלף כיוון">⇄</button>
+    <div>
+      <label for="to">למטבע</label>
+      <select id="to"></select>
+    </div>
+  </div>
+
+  <div class="result">
+    <div class="big" id="output">—</div>
+    <div class="rate" id="rateLine"></div>
+  </div>
+
+  <div class="status" id="status">טוען שערים...</div>
+</div>
+
+<script>
+  const NAMES = {
+    ILS: "שקל חדש", USD: "דולר אמריקאי", EUR: "אירו", GBP: "לירה שטרלינג", JPY: "ין יפני",
+    CHF: "פרנק שוויצרי", CAD: "דולר קנדי", AUD: "דולר אוסטרלי", CNY: "יואן סיני", RUB: "רובל רוסי",
+    TRY: "לירה טורקית", EGP: "לירה מצרית", JOD: "דינר ירדני", AED: "דירהם", SEK: "כתר שוודי",
+    NOK: "כתר נורווגי", DKK: "כתר דני", PLN: "זלוטי", INR: "רופי הודי", THB: "באט תאילנדי",
+    ZAR: "ראנד", MXN: "פסו מקסיקני", BRL: "ריאל ברזילאי", HKD: "דולר הונג קונגי", SGD: "דולר סינגפורי",
+  };
+
+  // שערי גיבוי (ביחס לדולר) – משמשים רק אם אין חיבור לאינטרנט
+  const FALLBACK = {
+    USD: 1, ILS: 3.6, EUR: 0.92, GBP: 0.79, JPY: 150, CHF: 0.88, CAD: 1.37, AUD: 1.52,
+    CNY: 7.2, TRY: 34, EGP: 49, JOD: 0.709, AED: 3.67, SEK: 10.5, NOK: 10.8, DKK: 6.9,
+    PLN: 4.0, INR: 84, THB: 35, ZAR: 18, MXN: 18, BRL: 5.5, HKD: 7.8, SGD: 1.34, RUB: 95,
+  };
+
+  const $ = id => document.getElementById(id);
+  let rates = FALLBACK;
+
+  function fillSelects() {
+    const codes = Object.keys(rates).filter(c => NAMES[c]).sort((a, b) =>
+      a === "ILS" ? -1 : b === "ILS" ? 1 : NAMES[a].localeCompare(NAMES[b], "he"));
+    for (const sel of [$("from"), $("to")]) {
+      const keep = sel.value;
+      sel.innerHTML = codes.map(c => `<option value="${c}">${c} – ${NAMES[c]}</option>`).join("");
+      if (keep && codes.includes(keep)) sel.value = keep;
+    }
+    if (!$("from").dataset.init) {
+      $("from").value = "USD"; $("to").value = "ILS"; $("from").dataset.init = "1";
+    }
+  }
+
+  function fmt(n, code) {
+    return new Intl.NumberFormat("he-IL", { style: "currency", currency: code, maximumFractionDigits: 2 }).format(n);
+  }
+
+  function convert() {
+    const amount = parseFloat($("amount").value);
+    const from = $("from").value, to = $("to").value;
+    const rate = rates[to] / rates[from];
+    if (isNaN(amount)) { $("output").textContent = "—"; $("rateLine").textContent = ""; return; }
+    $("output").textContent = fmt(amount * rate, to);
+    $("rateLine").textContent = `1 ${from} = ${rate.toFixed(4)} ${to}`;
+  }
+
+  async function loadRates() {
+    try {
+      const res = await fetch("https://open.er-api.com/v6/latest/USD");
+      const data = await res.json();
+      if (data.result !== "success") throw new Error();
+      rates = data.rates;
+      const d = new Date(data.time_last_update_unix * 1000);
+      $("status").textContent = "שערים עדכניים נכון ל-" + d.toLocaleString("he-IL");
+      $("status").className = "status";
+    } catch {
+      rates = FALLBACK;
+      $("status").textContent = "⚠ אין חיבור לשרת השערים – מוצגים שערי גיבוי משוערים";
+      $("status").className = "status warn";
+    }
+    fillSelects();
+    convert();
+  }
+
+  $("amount").addEventListener("input", convert);
+  $("from").addEventListener("change", convert);
+  $("to").addEventListener("change", convert);
+  $("swap").addEventListener("click", () => {
+    [$("from").value, $("to").value] = [$("to").value, $("from").value];
+    convert();
+  });
+
+  fillSelects();
+  convert();
+  loadRates();
+</script>
+</body>
+</html>
